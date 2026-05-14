@@ -541,6 +541,18 @@ impl<DB: Database> Pool<DB> {
         self.0.num_idle()
     }
 
+    /// Number of semaphore permits currently available.
+    ///
+    /// Diagnostic accessor added by the SENTIENT fork to detect permit
+    /// leaks. Under normal operation `available_permits() ==
+    /// max_connections - in_use`, where `in_use = size - num_idle`. If
+    /// this drops far below that figure, permits have been taken from
+    /// the semaphore without being released — i.e. a leak. `Pool::acquire`
+    /// will then time out even when idle connections exist in the queue.
+    pub fn available_permits(&self) -> usize {
+        self.0.semaphore.permits()
+    }
+
     /// Gets a clone of the connection options for this pool
     pub fn connect_options(&self) -> Arc<<DB::Connection as Connection>::Options> {
         self.0
