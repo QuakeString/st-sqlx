@@ -203,6 +203,31 @@ impl<DB: Database> Drop for PoolConnection<DB> {
             return;
         }
 
+        // ─── SYNCHRONOUS FAST PATH ─────────────────────────────────────
+        // If the connection is in a clean state (no buffered writes, no
+        // mid-pipeline statements), release it back to the pool inline —
+        // no `tokio::spawn`, no chance the permit is leaked when the
+        // spawned task fails to execute (runtime mid-shutdown, task
+        // cancellation, etc.).
+        //
+        // Ported from upstream `ab/next-pool` branch — commit 4448c0e6
+        // "feat: add should_flush and only spawn on drop for PoolConnection
+        // if we need to flush". The `should_flush()` trait method is
+        // already in `sqlx-core/src/connection.rs` in v0.8.6, but the
+        // current `Drop` impl never called it — so every drop went
+        // through `spawn` and was vulnerable to permit leaks under
+        // load. This is the SENTIENT-specific cancellation-leak fix
+        // referenced by `api/src/services/db_safe.rs`.
+        if let Some(ref live) = self.live {
+            if !live.raw.should_flush() {
+                let live = self.live.take().expect("checked just above");
+                let floating = live.float(self.pool.clone());
+                self.pool.release(floating);
+                return;
+            }
+        }
+        // ─── END FAST PATH ─────────────────────────────────────────────
+
         // We still need to spawn a task to maintain `min_connections`.
         if self.live.is_some() || self.pool.options.min_connections > 0 {
             crate::rt::spawn(self.return_to_pool());
